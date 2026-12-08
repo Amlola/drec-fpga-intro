@@ -22,16 +22,21 @@ vsim: $(TB_LIST) $(RTL_LIST)
 	vsim work.$(TOP_TB_NAME) $(VSIM_FLAGS) $(VSIM_LIBS)
 
 verilator: $(TB_LIST) $(RTL_LIST)
-	verilator --binary -Wno-fatal $^
+	verilator --binary --top-module $(TOP_TB_NAME) -Wno-fatal $^
 	./obj_dir/V$(TOP_TB_NAME)
+
+sim: $(TB_LIST) $(RTL_LIST)
+	mkdir -p build
+	iverilog -g2012 -s $(TOP_TB_NAME) -o build/$(TOP_TB_NAME) $^
+	vvp build/$(TOP_TB_NAME)
 
 lint: $(RTL_LIST) 
 	verilator --lint-only $^
 
 clean:
-	rm -rf transcript work obj_dir
+	rm -rf transcript work obj_dir build/$(TOP_TB_NAME)
 
 waves: $(VCD_FILE)
 	gtkwave $(VCD_FILE) &
 
-.PHONY: clean verilator waves vsim
+.PHONY: clean verilator sim lint waves vsim
