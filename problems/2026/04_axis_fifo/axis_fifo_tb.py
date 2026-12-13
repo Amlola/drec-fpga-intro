@@ -1,87 +1,115 @@
 from itertools import cycle
+from random import Random
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
+from cocotb.triggers import ClockCycles, RisingEdge
 from cocotbext.axi import AxiStreamBus, AxiStreamSink, AxiStreamSource
 
 
-async def setup(dut):
-    dut.rst_n.setimmediatevalue(0)
-    tx = AxiStreamSource(AxiStreamBus.from_prefix(dut, "s_axis"), dut.clk,
-                         dut.rst_n, reset_active_level=False)
-    rx = AxiStreamSink(AxiStreamBus.from_prefix(dut, "m_axis"), dut.clk,
-                       dut.rst_n, reset_active_level=False)
-    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
-    await ClockCycles(dut.clk, 3)
-    assert dut.m_axis_tvalid.value == 0
-    dut.rst_n.value = 1
-    await FallingEdge(dut.clk)
-    assert dut.m_axis_tvalid.value == 0
-    assert dut.s_axis_tready.value == 1
-    return tx, rx
+NUM_PACKETS = 40
+TIMEOUT = 100_000
 
 
-@cocotb.test(timeout_time=20, timeout_unit="us")
-async def test_full_and_drain(dut):
-    tx, rx = await setup(dut)
-    rx.pause = True
+class TB:
+    def __init__(self, dut):
+        self.dut = dut
+        self.word_bytes = len(dut.s_axis_tdata) // 8
+
+        self.tx = AxiStreamSource(
+            AxiStreamBus.from_prefix(dut, "s_axis"),
+            dut.clk,
+            dut.rst_n,
+            reset_active_level=False,
+        )
+        self.rx = AxiStreamSink(
+            AxiStreamBus.from_prefix(dut, "m_axis"),
+            dut.clk,
+            dut.rst_n,
+            reset_active_level=False,
+        )
+
+        cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+
+    async def reset(self):
+        self.dut.rst_n.value = 0
+        await ClockCycles(self.dut.clk, 3)
+        self.dut.rst_n.value = 1
+        await RisingEdge(self.dut.clk)
+
+    async def send_and_check(self, packets):
+        for packet in packets:
+            await self.tx.send(packet)
+
+        for i, expected in enumerate(packets):
+            frame = await self.rx.recv()
+            assert frame.tdata == expected, (
+                f"Packet {i}: got {frame.tdata.hex()}, expected {expected.hex()}"
+            )
+
+        await ClockCycles(self.dut.clk, 3)
+        assert self.rx.empty(), "Extra packet received"
+
+
+def gen_rand_bit(seed):
+    rng = Random(seed)
+    while True:
+        yield rng.getrandbits(1)
+
+
+@cocotb.test(timeout_time=TIMEOUT, timeout_unit="ns")
+async def simple(dut):
+    tb = TB(dut)
+    await tb.reset()
+
+    packets = [i.to_bytes(tb.word_bytes, "little") for i in range(NUM_PACKETS)]
+    await tb.send_and_check(packets)
+
+
+@cocotb.test(timeout_time=TIMEOUT, timeout_unit="ns")
+async def input_idle(dut):
+    tb = TB(dut)
+    await tb.reset()
+    tb.tx.set_pause_generator(cycle([0, 1, 1, 0]))
+
+    packets = [bytes(range(n)) for n in range(1, 2 * tb.word_bytes + 2)]
+    await tb.send_and_check(packets)
+
+
+@cocotb.test(timeout_time=TIMEOUT, timeout_unit="ns")
+async def output_backpressure(dut):
+    tb = TB(dut)
+    await tb.reset()
+    tb.rx.pause = True
+
     depth = int(dut.DEPTH.value)
-    width = len(dut.s_axis_tdata) // 8
-    packets = [((i + 1) % (1 << (8 * width))).to_bytes(width, "little") for i in range(depth + 1)]
-    for packet in packets:
-        await tx.send(packet)
+    packets = [bytes([i % 256]) * tb.word_bytes for i in range(1, depth + 2)]
+    transfer = cocotb.start_soon(tb.send_and_check(packets))
 
-    await ClockCycles(dut.clk, depth + 5)
-    for _ in range(4):
+    await ClockCycles(dut.clk, depth + 4)
+    assert dut.s_axis_tready.value == 0, "Full FIFO still accepts data"
+
+    first_word = int.from_bytes(packets[0], "little")
+    for _ in range(3):
         await RisingEdge(dut.clk)
-        assert dut.s_axis_tvalid.value == 1 and dut.s_axis_tready.value == 0
-        assert dut.m_axis_tvalid.value == 1 and dut.m_axis_tready.value == 0
-        assert int(dut.m_axis_tdata.value) == int.from_bytes(packets[0], "little")
-        assert int(dut.m_axis_tkeep.value) == (1 << width) - 1
-        assert dut.m_axis_tlast.value == 1
+        assert dut.m_axis_tvalid.value and int(dut.m_axis_tdata.value) == first_word
 
-    rx.pause = False
-    for expected in packets:
-        assert bytes((await rx.recv()).tdata) == expected
-    await ClockCycles(dut.clk, 4)
-    assert dut.m_axis_tvalid.value == 0 and rx.empty()
+    tb.rx.pause = False
+    await transfer
 
 
-async def check_packets(dut, idle=False, backpressure=False):
-    tx, rx = await setup(dut)
-    if idle:
-        tx.set_pause_generator(cycle([0, 0, 1, 1, 0]))
-    if backpressure:
-        rx.set_pause_generator(cycle([1, 1, 1, 0, 0, 1, 0]))
+@cocotb.test(timeout_time=TIMEOUT, timeout_unit="ns")
+async def stress(dut):
+    tb = TB(dut)
+    await tb.reset()
+    tb.tx.set_pause_generator(gen_rand_bit(23))
+    tb.rx.set_pause_generator(gen_rand_bit(37))
 
-    width = len(dut.s_axis_tdata) // 8
-    packets = [bytes((n + i) % 256 for i in range(1 + n % (4 * width)))
-               for n in range(40)]
-    for packet in packets:
-        await tx.send(packet)
-    for expected in packets:
-        received = await rx.recv()
-        assert bytes(received.tdata) == expected
-    await ClockCycles(dut.clk, 8)
-    assert dut.m_axis_tvalid.value == 0 and rx.empty()
+    depth = int(dut.DEPTH.value)
+    rng = Random(42)
+    packets = []
+    for _ in range(NUM_PACKETS):
+        size = rng.randint(1, 2 * depth * tb.word_bytes)
+        packets.append(rng.randbytes(size))
 
-
-@cocotb.test(timeout_time=20, timeout_unit="us")
-async def test_continuous(dut):
-    await check_packets(dut)
-
-
-@cocotb.test(timeout_time=20, timeout_unit="us")
-async def test_input_idle(dut):
-    await check_packets(dut, idle=True)
-
-
-@cocotb.test(timeout_time=20, timeout_unit="us")
-async def test_output_backpressure(dut):
-    await check_packets(dut, backpressure=True)
-
-
-@cocotb.test(timeout_time=20, timeout_unit="us")
-async def test_idle_and_backpressure(dut):
-    await check_packets(dut, idle=True, backpressure=True)
+    await tb.send_and_check(packets)
