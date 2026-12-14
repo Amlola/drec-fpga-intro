@@ -1,7 +1,7 @@
 module sa_flow_ctl #(
     parameter WIDTH = 16,
     parameter SIZE = 4,
-    parameter FIFO_DEPTH = 2*SIZE + 1
+    parameter FIFO_DEPTH = 2*SIZE + 2
 )(
     input logic clk,
     input logic rst_n,

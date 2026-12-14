@@ -3,7 +3,7 @@
 module sa_flow_tb #(
     parameter SIZE = 4,
     parameter WIDTH = 16,
-    parameter FIFO_DEPTH = 2*SIZE + 1
+    parameter FIFO_DEPTH = 2*SIZE + 2
 );
 
 localparam TESTS = 4;

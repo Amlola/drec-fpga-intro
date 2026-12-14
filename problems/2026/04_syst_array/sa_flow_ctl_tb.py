@@ -75,7 +75,7 @@ class TB:
         await FallingEdge(self.dut.clk)
         self.dut.i_vld.value = 0
 
-    async def read_row(self):
+    async def read_row(self, continuous=False):
         dut = self.dut
         held = None
         while True:
@@ -83,6 +83,8 @@ class TB:
             dut.i_rdy.value = int(not next(self.rx_pause))
             await RisingEdge(dut.clk)
 
+            if continuous:
+                assert dut.o_vld.value, "Gap between consecutive result rows"
             if held is not None:
                 assert dut.o_vld.value and int(dut.o_data.value) == held, "Row changed during stall"
             if dut.o_vld.value:
@@ -91,10 +93,10 @@ class TB:
                     return data
                 held = data
 
-    async def check_products(self):
+    async def check_products(self, continuous=False):
         size = int(self.dut.SIZE.value)
         width = int(self.dut.WIDTH.value)
-        rows = max(size, int(self.dut.FIFO_DEPTH.value) + 1)
+        rows = 64 if continuous else max(size, int(self.dut.FIFO_DEPTH.value) + 1)
         rng = Random(42)
         pairs = []
         for _ in range(NUM_PRODUCTS):
@@ -106,7 +108,7 @@ class TB:
         for i, (a, b) in enumerate(pairs):
             for j, row in enumerate(product_rows(a, b)):
                 expected = pack_vector(row, width)
-                actual = await self.read_row()
+                actual = await self.read_row(continuous and j > 0)
                 assert actual == expected, (
                     f"Product {i}, row {j}: got {actual:x}, expected {expected:x}"
                 )
@@ -121,7 +123,7 @@ class TB:
 async def simple(dut):
     tb = TB(dut)
     await tb.reset()
-    await tb.check_products()
+    await tb.check_products(continuous=True)
 
 
 @cocotb.test(timeout_time=TIMEOUT, timeout_unit="ns")
