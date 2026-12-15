@@ -97,14 +97,10 @@ always_ff @(posedge clk or negedge rst_n) begin
         o_wr_addr_vld <= !i_start_b;
     end else begin
         if (rd_addr_fire) begin
-            o_rd_addr_vld <= 1'b0;
+            o_rd_addr_vld <= rd_addr_cnt != last_cnt;
         end
         if (wr_addr_fire) begin
-            o_wr_addr_vld <= 1'b0;
-        end
-        if (wr_resp && wr_resp_cnt != last_cnt) begin
-            o_rd_addr_vld <= 1'b1;
-            o_wr_addr_vld <= 1'b1;
+            o_wr_addr_vld <= wr_addr_cnt != last_cnt;
         end
         if ((o_busy && o_is_b && i_rd_last) || (wr_resp && wr_resp_cnt == last_cnt)) begin
             o_busy <= 1'b0;

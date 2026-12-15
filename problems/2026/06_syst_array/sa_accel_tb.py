@@ -82,7 +82,14 @@ class TB:
         while await self.read_reg(STATUS) != DONE:
             pass
 
-    async def check_products(self):
+    async def check_stream(self, rows):
+        dut = self.dut
+        await RisingEdge(dut.m_axi_wvalid)
+        for row in range(rows):
+            await RisingEdge(dut.clk)
+            assert dut.m_axi_wvalid.value and dut.m_axi_wready.value, f"Gap at output row {row}"
+
+    async def check_products(self, continuous=False):
         info = await self.read_reg(INFO)
         size = info >> 16
         width = info & 0xFFFF
@@ -107,7 +114,11 @@ class TB:
             await self.write_reg(ADDR_A, addr_a)
             await self.write_reg(ADDR_C, addr_c)
             await self.write_reg(COUNT, count)
+            if continuous:
+                stream = cocotb.start_soon(self.check_stream(count * size))
             await self.start(START_A)
+            if continuous:
+                await stream
 
             for j, result in enumerate(expected):
                 addr = addr_c + j * matrix_bytes
@@ -138,7 +149,7 @@ async def registers(dut):
 async def simple(dut):
     tb = TB(dut)
     await tb.reset()
-    await tb.check_products()
+    await tb.check_products(continuous=True)
 
 
 @cocotb.test(timeout_time=TIMEOUT, timeout_unit="ns")
